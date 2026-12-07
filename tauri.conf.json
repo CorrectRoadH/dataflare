@@ -63,17 +63,11 @@
                 "installerIcon": "icons/icon.ico"
             }
         },
-        "createUpdaterArtifacts": "v1Compatible"
+        "createUpdaterArtifacts": false
     },
     "app": {
         "security": {
             "csp": null
-        }
-    },
-    "plugins": {
-        "updater": {
-            "endpoints": ["https://api.dataflare.app/release/{{target}}/{{arch}}/{{current_version}}"],
-            "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE5N0VCMjZFOTU4MzNEOTIKUldTU1BZT1ZickorcVFKNVNqQVlIcmJscnQ2Y1dTS3VhMU9uYnA3VVhIMXlWbFg2K2ZXWW5va1cK"
         }
     }
 }

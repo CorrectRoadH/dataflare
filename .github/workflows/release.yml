@@ -11,6 +11,10 @@ on:
     tags:
       - v*.*.*
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.repository == 'DataflareApp/dataflare'
@@ -157,6 +161,7 @@ jobs:
             (\d+\.)+\w+$    public, max-age=2678400, immutable
 
   deb:
+    if: github.repository != 'DataflareApp/dataflare'
     name: Debian (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -170,13 +175,16 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
           node-version-file: package.json
-      - uses: pnpm/action-setup@v6
-        with:
-          run_install: true
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: deb-${{ matrix.arch }}
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -195,33 +203,98 @@ jobs:
           test "$(dpkg-deb -f "${packages[0]}" Version)" = "$version"
           dpkg-deb -x "${packages[0]}" "$RUNNER_TEMP/deb-root"
           test -x "$RUNNER_TEMP/deb-root/usr/bin/dataflare"
+          ! strings "$RUNNER_TEMP/deb-root/usr/bin/dataflare" | grep -Fq "api.dataflare.app"
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.arch }}
           path: target/release/bundle/deb/*.deb
           if-no-files-found: error
 
-  publish-deb:
-    needs: deb
+  macos:
+    if: github.repository != 'DataflareApp/dataflare'
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-26
+    strategy:
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+            lipo: arm64
+          - arch: x64
+            target: x86_64-apple-darwin
+            lipo: x86_64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+      - name: Build and verify macOS DMG
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_LIPO: ${{ matrix.lipo }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: |
+          version=$(node -p "require('./tauri.conf.json').version")
+          test "$RELEASE_TAG" = "v$version"
+          pnpm build --target "$TARGET" --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          dmg="target/${TARGET}/release/bundle/dmg/Dataflare_${version}_${ARCH}.dmg"
+          test -f "$dmg"
+          mount_dir=$(mktemp -d)
+          trap 'hdiutil detach "$mount_dir" -quiet || true; rm -rf "$mount_dir"' EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$dmg"
+          exe_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$mount_dir/Dataflare.app/Contents/Info.plist")
+          exe="$mount_dir/Dataflare.app/Contents/MacOS/$exe_name"
+          test -x "$exe"
+          test "$(lipo -archs "$exe")" = "$EXPECTED_LIPO"
+          ! strings "$exe" | grep -Fq "api.dataflare.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/Dataflare_*_${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  publish:
+    if: github.repository != 'DataflareApp/dataflare'
+    needs: [deb, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: deb-*
+          pattern: '*-*'
           merge-multiple: true
           path: packages
-      - name: Publish Debian packages
+      - name: Publish multi-platform packages
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          packages=(packages/*.deb)
-          test "${#packages[@]}" -eq 2
+          cd packages
+          debs=(*.deb)
+          dmgs=(*.dmg)
+          test "${#debs[@]}" -eq 2
+          test "${#dmgs[@]}" -eq 2
+          sha256sum "${debs[@]}" "${dmgs[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "${debs[@]}" "${dmgs[@]}" --clobber
+            gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
           else
-            gh release create "$RELEASE_TAG" "${packages[@]}" --verify-tag --generate-notes
+            gh release create "$RELEASE_TAG" "${debs[@]}" "${dmgs[@]}" SHA256SUMS.txt --verify-tag --generate-notes
           fi

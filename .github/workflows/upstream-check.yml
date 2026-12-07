@@ -1,0 +1,83 @@
+name: Check upstream releases
+
+on:
+  schedule:
+    - cron: "29 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    if: github.repository != 'DataflareApp/dataflare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare upstream tags with fork releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPO: DataflareApp/dataflare
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          upstream = os.environ["UPSTREAM_REPO"]
+          fork_repo = os.environ["GITHUB_REPOSITORY"]
+
+          def semver_key(tag: str):
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+              return tuple(int(x) for x in m.groups()) if m else None
+
+          tags_raw = subprocess.check_output(
+              ["gh", "api", f"repos/{upstream}/tags?per_page=30"], text=True
+          )
+          upstream_tags = [
+              t["name"] for t in json.loads(tags_raw) if semver_key(t["name"]) is not None
+          ]
+          if not upstream_tags:
+              raise SystemExit("No semver tags found upstream")
+          latest_upstream = max(upstream_tags, key=semver_key)
+
+          proc = subprocess.run(
+              ["gh", "release", "view", latest_upstream, "--repo", fork_repo, "--json", "isDraft"],
+              text=True,
+              capture_output=True,
+          )
+          if proc.returncode == 0 and not json.loads(proc.stdout).get("isDraft", True):
+              print(f"Fork already has release {latest_upstream}; up to date.")
+              raise SystemExit(0)
+
+          title = f"Upstream release {latest_upstream} available"
+          existing = json.loads(
+              subprocess.check_output(
+                  [
+                      "gh",
+                      "issue",
+                      "list",
+                      "--repo",
+                      fork_repo,
+                      "--state",
+                      "open",
+                      "--search",
+                      f'"{title}" in:title',
+                      "--json",
+                      "title,number",
+                  ],
+                  text=True,
+              )
+          )
+          if any(i["title"] == title for i in existing):
+              print(f"Issue already open for {latest_upstream}.")
+              raise SystemExit(0)
+
+          body = (
+              f"Upstream `{upstream}` published tag `{latest_upstream}`, which is not yet released on `{fork_repo}`.\n\n"
+              f"- Upstream tag: https://github.com/{upstream}/tree/{latest_upstream}\n"
+              f"- Next steps: merge/rebase fork commits onto `{latest_upstream}`, verify the build, then push tag `{latest_upstream}` to trigger multi-platform release and Homebrew Tap sync.\n"
+          )
+          subprocess.check_call(
+              ["gh", "issue", "create", "--repo", fork_repo, "--title", title, "--body", body]
+          )
+          PY
