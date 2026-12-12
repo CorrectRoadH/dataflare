@@ -1,0 +1,16 @@
+pkgname=dataflare
+pkgver=${DATAFLARE_VERSION:?}
+pkgrel=1
+pkgdesc='Desktop database manager'
+arch=('x86_64')
+url='https://github.com/CorrectRoadH/dataflare'
+license=('AGPL-3.0-only')
+depends=(cairo dbus fontconfig gdk-pixbuf2 glib2 glibc gtk3 krb5 libgcc
+         libsoup3 openssl webkit2gtk-4.1 xdg-utils zlib)
+options=('!strip' '!debug')
+source=("Dataflare_${pkgver}_amd64.deb")
+sha256sums=("${DEB_SHA256:?}")
+
+package() {
+    bsdtar -xf data.tar.* -C "$pkgdir" usr
+}

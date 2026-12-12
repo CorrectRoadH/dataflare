@@ -36,6 +36,12 @@ winget install Dataflare.Dataflare
 
 Debian and Ubuntu users can download the amd64 or arm64 package from [GitHub Releases](https://github.com/CorrectRoadH/dataflare/releases).
 
+On Arch Linux (x86_64), download the `.pkg.tar.zst` file from the same release and install it with pacman. Replace `VERSION` with the downloaded version.
+
+```bash
+sudo pacman -U ./dataflare-VERSION-1-x86_64.pkg.tar.zst
+```
+
 For other platforms visit: https://dataflare.app/download
 
 ## Supported Databases

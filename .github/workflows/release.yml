@@ -210,6 +210,32 @@ jobs:
           path: target/release/bundle/deb/*.deb
           if-no-files-found: error
 
+  arch:
+    if: github.repository != 'DataflareApp/dataflare'
+    needs: deb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: packaging/arch
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-amd64
+          path: packages
+      - name: Build and verify Arch Linux package
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          docker run --rm \
+            -v "$PWD/packaging/arch:/arch:ro" \
+            -v "$PWD/packages:/packages" \
+            archlinux:base bash /arch/build.sh "$RELEASE_TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-x86_64
+          path: packages/*.pkg.tar.zst
+          if-no-files-found: error
+
   macos:
     if: github.repository != 'DataflareApp/dataflare'
     name: macOS (${{ matrix.arch }})
@@ -269,7 +295,7 @@ jobs:
 
   publish:
     if: github.repository != 'DataflareApp/dataflare'
-    needs: [deb, macos]
+    needs: [deb, arch, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -286,15 +312,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd packages
+          shopt -s nullglob
+          arch_packages=(*.pkg.tar.zst)
+          test "${#arch_packages[@]}" -eq 1
           debs=(*.deb)
           dmgs=(*.dmg)
           test "${#debs[@]}" -eq 2
           test "${#dmgs[@]}" -eq 2
-          sha256sum "${debs[@]}" "${dmgs[@]}" > SHA256SUMS.txt
+          packages=("${debs[@]}" "${dmgs[@]}" "${arch_packages[@]}")
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${debs[@]}" "${dmgs[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "${packages[@]}" --clobber
             gh release upload "$RELEASE_TAG" SHA256SUMS.txt --clobber
           else
-            gh release create "$RELEASE_TAG" "${debs[@]}" "${dmgs[@]}" SHA256SUMS.txt --verify-tag --generate-notes
+            gh release create "$RELEASE_TAG" "${packages[@]}" SHA256SUMS.txt --verify-tag --generate-notes
           fi
